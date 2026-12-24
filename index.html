@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Particle 3D Christmas Tree</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: #000000;
+      user-select: none;
+      touch-action: manipulation;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100dvh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+
+    const LANDSCAPE_W = 1280;
+    const LANDSCAPE_H = 720;
+    const PORTRAIT_W = 720;
+    const PORTRAIT_H = 1280;
+
+    let dpr = 1;
+    let viewW = 0;
+    let viewH = 0;
+    let isPortrait = false;
+    let baseW = LANDSCAPE_W;
+    let baseH = LANDSCAPE_H;
+    let viewScale = 1;
+    let viewOffsetX = 0;
+    let viewOffsetY = 0;
+
+    function makeGlowSprite(radius, coreRgb, edgeRgb, peakAlpha = 0.85) {
+      const size = radius * 2;
+      const c = document.createElement("canvas");
+      c.width = c.height = size;
+      const g = c.getContext("2d");
+      const grad = g.createRadialGradient(radius, radius, 0, radius, radius, radius);
+      grad.addColorStop(0, `rgba(${coreRgb}, ${peakAlpha})`);
+      grad.addColorStop(0.24, `rgba(${edgeRgb}, ${peakAlpha * 0.48})`);
+      grad.addColorStop(0.65, `rgba(${edgeRgb}, ${peakAlpha * 0.12})`);
+      grad.addColorStop(1, `rgba(${edgeRgb}, 0)`);
+      g.fillStyle = grad;
+      g.fillRect(0, 0, size, size);
+      return c;
+    }
+
+    const S_BLUE = makeGlowSprite(9, "72,166,255", "18,92,235", 0.78);
+    const S_ICE = makeGlowSprite(8, "178,236,255", "38,162,255", 0.74);
+    const S_WHITE = makeGlowSprite(14, "255,255,255", "145,216,255", 0.56);
+    const S_CYAN = makeGlowSprite(10, "140,248,255", "22,190,242", 0.76);
+    const S_GOLD = makeGlowSprite(11, "255,238,175", "245,152,28", 0.94);
+    const S_RED = makeGlowSprite(11, "255,195,206", "235,44,78", 0.94);
+    const S_SNOW = makeGlowSprite(5, "240,248,255", "150,205,255", 0.72);
+
+    const STAR_TURNS = 3.5;
+    const CLIMB_DURATION = 5.4;
+
+    function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+    function wrapAngle(a) { const t = Math.PI * 2; return ((a % t) + t) % t; }
+
+    function drawScaledSprite(sprite, sx, sy, sizePx, alpha) {
+      if (alpha <= 0.01 || sizePx <= 0.6) return;
+      ctx.globalAlpha = clamp01(alpha);
+      ctx.drawImage(sprite, sx - sizePx * 0.5, sy - sizePx * 0.5, sizePx, sizePx);
+    }
+
+    function buildBackground(w, h, portrait) {
+      const bg = document.createElement("canvas");
+      bg.width = w;
+      bg.height = h;
+      const g = bg.getContext("2d");
+      const horizonY = Math.floor(h * (portrait ? 0.86 : 0.85));
+      g.fillStyle = "#000000";
+      g.fillRect(0, 0, w, h);
+
+      const mScale = portrait ? 0.6 : 1.0;
+      const pts = [
+        [0, horizonY - 14 * mScale], [w * 0.09, horizonY - 38 * mScale], [w * 0.18, horizonY - 16 * mScale],
+        [w * 0.28, horizonY - 26 * mScale], [w * 0.38, horizonY - 8 * mScale], [w * 0.62, horizonY - 8 * mScale],
+        [w * 0.74, horizonY - 24 * mScale], [w * 0.84, horizonY - 40 * mScale], [w * 0.92, horizonY - 18 * mScale],
+        [w, horizonY - 12 * mScale]
+      ];
+      g.save();
+      g.globalCompositeOperation = "lighter";
+      g.strokeStyle = "rgba(90, 165, 235, 0.22)";
+      g.lineWidth = 1;
+      [pts.slice(0, 5), pts.slice(5)].forEach((seg) => {
+        g.beginPath();
+        seg.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+        g.stroke();
+      });
+      g.restore();
+      return bg;
+    }
+
+    function buildGreetingParticles(lines) {
+      const off = document.createElement("canvas");
+      const isMulti = lines.length > 1;
+      off.width = isMulti ? 460 : 780;
+      off.height = isMulti ? 136 : 84;
+      const g = off.getContext("2d");
+      g.clearRect(0, 0, off.width, off.height);
+      g.fillStyle = "#ffffff";
+      g.font = '700 44px "Trebuchet MS", "Arial Narrow", sans-serif';
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      if (typeof g.letterSpacing !== "undefined") g.letterSpacing = "3px";
+
+      if (isMulti) {
+        g.fillText(lines[0], off.width * 0.5, off.height * 0.30);
+        g.fillText(lines[1], off.width * 0.5, off.height * 0.72);
+      } else {
+        g.fillText(lines[0], off.width * 0.5, off.height * 0.52);
+      }
+
+      const img = g.getImageData(0, 0, off.width, off.height).data;
+      const pts = [];
+      const step = 2;
+      for (let y = 0; y < off.height; y += step) {
+        for (let x = 0; x < off.width; x += step) {
+          const alpha = img[(y * off.width + x) * 4 + 3];
+          if (alpha > 115) {
+            const jx = (Math.random() - 0.5) * 1.1;
+            const jy = (Math.random() - 0.5) * 1.1;
+            const nx = (x + jx - off.width * 0.5) * 0.72;
+            const ny = (y + jy - off.height * 0.5) * 0.72;
+            const r = Math.random();
+            const sprite = r < 0.48 ? S_ICE : r < 0.78 ? S_CYAN : r < 0.95 ? S_BLUE : S_WHITE;
+            pts.push({
+              x: nx, y: ny, sprite,
+              size: r > 0.94 ? 6.2 : 4.5 + Math.random() * 1.3,
+              phase: Math.random() * Math.PI * 2,
+              reveal: clamp01(x / off.width)
+            });
+          }
+        }
+      }
+      return pts;
+    }
+
+    const greetingParticlesSingle = buildGreetingParticles(["MERRY CHRISTMAS"]);
+    const greetingParticlesStacked = buildGreetingParticles(["MERRY", "CHRISTMAS"]);
+
+    const heartParticles = (() => {
+      const pts = [];
+      for (let i = 0; i < 280; i++) {
+        const u = (i / 280) * Math.PI * 2 + (Math.random() - 0.5) * 0.03;
+        const spread = 0.94 + Math.random() * 0.11;
+        const hx = 16 * Math.pow(Math.sin(u), 3) * spread;
+        const hy = (13 * Math.cos(u) - 5 * Math.cos(2 * u) - 2 * Math.cos(3 * u) - Math.cos(4 * u)) * spread;
+        const r = Math.random();
+        const sprite = r < 0.55 ? S_ICE : r < 0.85 ? S_CYAN : S_WHITE;
+        pts.push({ x: hx * 1.55, y: -hy * 1.55, sprite, size: r > 0.85 ? 6.6 : 4.9, phase: Math.random() * Math.PI * 2 });
+      }
+      for (let i = 0; i < 260; i++) {
+        const u = Math.random() * Math.PI * 2;
+        const rad = Math.pow(Math.random(), 0.52) * 0.92;
+        const hx = 16 * Math.pow(Math.sin(u), 3) * rad;
+        const hy = (13 * Math.cos(u) - 5 * Math.cos(2 * u) - 2 * Math.cos(3 * u) - Math.cos(4 * u)) * rad;
+        const r = Math.random();
+        const sprite = r < 0.62 ? S_BLUE : r < 0.90 ? S_CYAN : S_ICE;
+        pts.push({ x: hx * 1.55, y: -hy * 1.55, sprite, size: 4.2 + Math.random() * 1.4, phase: Math.random() * Math.PI * 2 });
+      }
+      return pts;
+    })();
+
+    let bgCanvas = null;
+    function rebuildLayout() {
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = window.innerWidth;
+      const cssH = window.innerHeight;
+      isPortrait = cssH > cssW * 1.05;
+      baseW = isPortrait ? PORTRAIT_W : LANDSCAPE_W;
+      baseH = isPortrait ? PORTRAIT_H : LANDSCAPE_H;
+      dpr = isPortrait ? Math.min(ratio, 1.75) : ratio;
+      viewW = canvas.width = Math.floor(cssW * dpr);
+      viewH = canvas.height = Math.floor(cssH * dpr);
+      bgCanvas = buildBackground(baseW, baseH, isPortrait);
+    }
+    rebuildLayout();
+    window.addEventListener("resize", rebuildLayout);
+
+    const skyStars = Array.from({ length: 280 }, () => {
+      const r = Math.random();
+      const tier = r < 0.72 ? 0 : r < 0.94 ? 1 : 2;
+      return {
+        u: Math.random(), v: Math.random(), tier,
+        radius: tier === 0 ? 0.65 : tier === 1 ? 1.15 : 1.7,
+        speed: 0.9 + Math.random() * 1.8, phase: Math.random() * Math.PI * 2
+      };
+    });
+
+    const meteors = Array.from({ length: 6 }, (_, i) => ({
+      active: false, timer: 0.7 + i * 1.35 + Math.random() * 1.2,
+      x: 0, y: 0, vx: 0, vy: 0, tailFactor: 0.42, width: 1.6, peakAlpha: 0.82, life: 0, maxLife: 2.2
+    }));
+
+    function spawnMeteor(m) {
+      const skyH = baseH * (isPortrait ? 0.50 : 0.38);
+      m.active = true;
+      m.x = baseW * (0.06 + Math.random() * 0.90);
+      m.y = baseH * 0.02 + Math.random() * skyH;
+      const dir = Math.random() < 0.82 ? 1 : -1;
+      const angle = dir > 0 ? 0.36 + Math.random() * 0.28 : Math.PI - (0.36 + Math.random() * 0.28);
+      const speed = (isPortrait ? 145 : 175) + Math.random() * 115;
+      m.vx = Math.cos(angle) * speed;
+      m.vy = Math.sin(angle) * speed;
+      m.tailFactor = 0.34 + Math.random() * 0.22;
+      m.width = 1.2 + Math.random() * 1.1;
+      m.peakAlpha = 0.52 + Math.random() * 0.34;
+      m.life = 0;
+      m.maxLife = 1.8 + Math.random() * 1.4;
+    }
+
+    function drawSkyAndMeteors(time, dt) {
+      const limitY = baseH * (isPortrait ? 0.80 : 0.78);
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (const s of skyStars) {
+        const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(time * s.speed + s.phase));
+        const alpha = (s.tier === 0 ? 0.35 : s.tier === 1 ? 0.62 : 0.85) * tw;
+        ctx.fillStyle = `rgba(218, 240, 255, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(s.u * baseW, s.v * limitY, s.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const m of meteors) {
+        if (!m.active) {
+          m.timer -= dt;
+          if (m.timer <= 0) { spawnMeteor(m); m.timer = 2.2 + Math.random() * 4.2; }
+          continue;
+        }
+        m.life += dt;
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        const p = m.life / m.maxLife;
+        if (p >= 1 || m.y > limitY + 40) { m.active = false; continue; }
+        const alpha = Math.sin(p * Math.PI) * m.peakAlpha;
+        const tailX = m.x - m.vx * m.tailFactor;
+        const tailY = m.y - m.vy * m.tailFactor;
+        const grad = ctx.createLinearGradient(tailX, tailY, m.x, m.y);
+        grad.addColorStop(0, "rgba(90, 185, 255, 0)");
+        grad.addColorStop(0.55, `rgba(145, 218, 255, ${alpha * 0.42})`);
+        grad.addColorStop(1, `rgba(242, 252, 255, ${alpha})`);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = m.width;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(tailX, tailY);
+        ctx.lineTo(m.x, m.y);
+        ctx.stroke();
+        drawScaledSprite(S_WHITE, m.x, m.y, m.width * 6.2, alpha * 0.68);
+      }
+      ctx.restore();
+    }
+
+    const snowflakes = Array.from({ length: 190 }, () => {
+      const r = Math.random();
+      const layer = r < 0.5 ? 0 : r < 0.85 ? 1 : 2;
+      return {
+        u: Math.random(), v: Math.random(),
+        size: layer === 0 ? 3.2 : layer === 1 ? 5.2 : 7.8,
+        vy: layer === 0 ? 0.03 : layer === 1 ? 0.055 : 0.09,
+        sway: layer === 0 ? 6 : layer === 1 ? 12 : 20,
+        speed: 0.6 + Math.random() * 0.8, phase: Math.random() * Math.PI * 2,
+        alpha: layer === 0 ? 0.34 : layer === 1 ? 0.56 : 0.78
+      };
+    });
+
+    function drawSnow(time, dt) {
+      const wind = 0.008 + Math.sin(time * 0.25) * 0.006;
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (const f of snowflakes) {
+        f.v += f.vy * dt;
+        f.u += wind * dt;
+        if (f.v > 1.02) { f.v = -0.02; f.u = Math.random(); }
+        if (f.u > 1.04) f.u -= 1.08;
+        if (f.u < -0.04) f.u += 1.08;
+        const x = f.u * baseW + Math.sin(time * f.speed + f.phase) * f.sway;
+        drawScaledSprite(S_SNOW, x, f.v * baseH, f.size, f.alpha);
+      }
+      ctx.restore();
+    }
+
+    const treeParticles = Array.from({ length: 4600 }, () => {
+      const t = Math.pow(Math.random(), 0.94);
+      const h = 1.0 - t;
+      const bough = Math.pow(0.5 + 0.5 * Math.sin(t * 14.0 * Math.PI * 2), 1.6);
+      const isRim = Math.random() > 0.72;
+      const radial = (isRim ? 0.86 + 0.18 * Math.random() : 0.12 + 0.76 * Math.pow(Math.random(), 0.6)) * (0.86 + 0.22 * bough);
+      const angle = Math.random() * Math.PI * 2;
+      const spiralPhase = wrapAngle(angle + Math.PI * 0.5) / (Math.PI * 2);
+      const pathCoord = clamp01((h * STAR_TURNS + spiralPhase * 0.65) / STAR_TURNS);
+      const tintPick = Math.random();
+      const sprite = isRim ? S_ICE : (tintPick < 0.68 ? S_BLUE : S_CYAN);
+      return { t, h, bough, isRim, pathCoord, angle, radial, sprite, speed: 0.14 + Math.random() * 0.1, phase: Math.random() * Math.PI * 2 };
+    });
+
+    const ornaments = Array.from({ length: 44 }, (_, i) => {
+      const t = 0.16 + (i / 44) * 0.80;
+      const h = 1.0 - t;
+      const angle = i * 2.39996;
+      const spiralPhase = wrapAngle(angle + Math.PI * 0.5) / (Math.PI * 2);
+      const pathCoord = clamp01((h * STAR_TURNS + spiralPhase * 0.65) / STAR_TURNS);
+      const sprites = [S_GOLD, S_RED, S_CYAN];
+      return { t, h, pathCoord, angle, sprite: sprites[i % sprites.length], phase: i * 0.7 };
+    });
+
+    function makeGiftCloud(bx, bz, w, h, bodySprite, ribbonSprite, delay) {
+      const pts = [];
+      const hw = w * 0.5;
+      const corners = [
+        [-hw, 0, -hw], [hw, 0, -hw], [hw, 0, hw], [-hw, 0, hw],
+        [-hw, h, -hw], [hw, h, -hw], [hw, h, hw], [-hw, h, hw]
+      ];
+      const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+      for (const [a, b] of edges) {
+        for (let s = 0; s <= 7; s++) {
+          const k = s / 7;
+          pts.push({
+            x: bx + corners[a][0] + (corners[b][0] - corners[a][0]) * k,
+            y: corners[a][1] + (corners[b][1] - corners[a][1]) * k,
+            z: bz + corners[a][2] + (corners[b][2] - corners[a][2]) * k,
+            sprite: bodySprite, size: 3.4
+          });
+        }
+      }
+      for (let s = -5; s <= 5; s++) {
+        pts.push({ x: bx + (s / 5) * hw, y: h + 1, z: bz, sprite: ribbonSprite, size: 3.8 });
+        pts.push({ x: bx, y: h + 1, z: bz + (s / 5) * hw, sprite: ribbonSprite, size: 3.8 });
+      }
+      return { pts, delay };
+    }
+
+    function makeCandyCloud(kind, bx, bz, tilt, colorSprite, delay) {
+      const pts = [];
+      const c = Math.cos(tilt), s = Math.sin(tilt);
+      const rot = (lx, ly) => ({ x: bx + lx * c - ly * s, y: Math.max(0, ly), z: bz });
+      if (kind === "umbrella") {
+        for (let i = 0; i <= 14; i++) pts.push({ ...rot(0, i * 3.8), sprite: S_ICE, size: 2.8 });
+        for (let i = 0; i <= 18; i++) {
+          const u = (i / 18) * 2 - 1;
+          pts.push({ ...rot(u * 26, 56 - u * u * 18), sprite: i % 3 === 0 ? S_WHITE : colorSprite, size: 3.6 });
+        }
+      } else {
+        for (let i = 0; i <= 14; i++) pts.push({ ...rot(0, i * 3.1), sprite: i % 2 === 0 ? colorSprite : S_WHITE, size: 3.3 });
+        for (let i = 0; i <= 10; i++) {
+          const a = Math.PI - (i / 10) * Math.PI;
+          pts.push({ ...rot(9 + Math.cos(a) * 9, 43 + Math.sin(a) * 9), sprite: i % 2 === 0 ? colorSprite : S_WHITE, size: 3.3 });
+        }
+      }
+      return { pts, delay };
+    }
+
+    const sideClouds = [
+      makeGiftCloud(-196, 52, 32, 26, S_RED, S_GOLD, 0.25),
+      makeGiftCloud(196,  52, 32, 26, S_GOLD, S_WHITE, 0.32),
+      makeCandyCloud("cane",     -148, 78, -0.16, S_RED, 0.38),
+      makeCandyCloud("umbrella",  148, 78,  0.16, S_CYAN, 0.44)
+    ];
+
+    const groundRings = [];
+    [1.08, 1.32, 1.60, 1.92].forEach((ringR, idx) => {
+      const n = 84 + idx * 24;
+      for (let i = 0; i < n; i++) {
+        const angle = (i / n) * Math.PI * 2;
+        groundRings.push({ ringR, idx, angle, arcCoord: wrapAngle(angle + Math.PI * 0.5) / (Math.PI * 2), speed: (0.12 - idx * 0.015) * (idx % 2 ? -1 : 1) });
+      }
+    });
+
+    function project3D(x, y, z, cx, baseY) {
+      const fov = isPortrait ? 650 : 700;
+      const camZ = isPortrait ? 565 : 520;
+      const scale = fov / (camZ - z);
+      return { sx: cx + x * scale, sy: baseY - y * scale + z * 0.22, scale };
+    }
+
+    function getStarPose(time, cx, baseY, treeH, maxR) {
+      const raw = clamp01(time / CLIMB_DURATION);
+      const ease = 1 - Math.pow(1 - raw, 1.85);
+      const angle = ease * Math.PI * 2 * STAR_TURNS - Math.PI * 0.5;
+      const r = (1 - ease) * maxR * 1.04;
+      const pos = project3D(Math.cos(angle) * r, ease * (treeH + 14), Math.sin(angle) * r, cx, baseY);
+      return { sx: pos.sx, sy: pos.sy, climbing: raw < 1, settle: raw >= 1 ? clamp01((time - CLIMB_DURATION) / 0.75) : 0, hNorm: ease };
+    }
+
+    function drawTopHeartAndParticleGreeting(pose, time) {
+      if (pose.climbing) return;
+      const settleTime = Math.max(0, time - CLIMB_DURATION);
+      const heartAlpha = clamp01((settleTime - 0.28) / 0.85);
+      if (heartAlpha <= 0.01) return;
+
+      const beat = 0.95 + 0.07 * Math.sin(time * 4.2);
+      const topY = isPortrait ? baseH * 0.135 : baseH * 0.155;
+      const heartX = isPortrait ? baseW * 0.23 : baseW * 0.175;
+      const heartScale = isPortrait ? 2.85 : 1.88;
+      const textX = isPortrait ? baseW * 0.70 : baseW * 0.64;
+      const textScale = isPortrait ? 1.98 : 1.54;
+      const greetingParticles = isPortrait ? greetingParticlesStacked : greetingParticlesSingle;
+
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+
+      for (const p of heartParticles) {
+        const px = heartX + p.x * beat * heartScale;
+        const py = topY + p.y * beat * heartScale;
+        const tw = 0.70 + 0.30 * Math.sin(time * 3.4 + p.phase);
+        drawScaledSprite(p.sprite, px, py, p.size * beat * heartScale, heartAlpha * tw * 0.94);
+      }
+
+      const textSweep = clamp01((settleTime - 0.85) / 1.15) * 1.25;
+      if (textSweep > 0.01) {
+        for (const p of greetingParticles) {
+          const lit = clamp01((textSweep - p.reveal) / 0.24);
+          if (lit <= 0.01) continue;
+          const px = textX + p.x * textScale;
+          const py = topY + p.y * textScale;
+          const tw = 0.70 + 0.30 * Math.sin(time * 3.1 + p.phase);
+          drawScaledSprite(p.sprite, px, py, p.size * textScale, lit * tw * 0.94);
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawHexStar(pose, time) {
+      const pulse = 0.85 + 0.24 * Math.sin(time * 5.2);
+      const s = pose.climbing ? 0.55 : clamp01(pose.settle);
+      const rayLen = (pose.climbing ? 28 : 68 + 18 * pulse) * (0.55 + 0.45 * s);
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+
+      drawScaledSprite(S_ICE, pose.sx, pose.sy, pose.climbing ? 44 : 118 * pulse, pose.climbing ? 0.55 : 0.84);
+      drawScaledSprite(S_WHITE, pose.sx, pose.sy, pose.climbing ? 36 : 90 * pulse, pose.climbing ? 0.72 : 0.98);
+
+      for (let i = 0; i < 3; i++) {
+        ctx.save();
+        ctx.translate(pose.sx, pose.sy);
+        ctx.rotate(time * 0.06 + (i * Math.PI) / 3);
+        const g = ctx.createLinearGradient(-rayLen, 0, rayLen, 0);
+        g.addColorStop(0, "rgba(135,216,255,0)");
+        g.addColorStop(0.25, `rgba(175,235,255,${pose.climbing ? 0.35 : 0.62 * s})`);
+        g.addColorStop(0.5, `rgba(250,253,255,${pose.climbing ? 0.75 : 1.0 * s})`);
+        g.addColorStop(0.75, `rgba(175,235,255,${pose.climbing ? 0.35 : 0.62 * s})`);
+        g.addColorStop(1, "rgba(135,216,255,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rayLen, pose.climbing ? 1.8 : 2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      ctx.fillStyle = `rgba(255, 255, 255, ${pose.climbing ? 0.85 : 1.0})`;
+      ctx.beginPath();
+      ctx.arc(pose.sx, pose.sy, (pose.climbing ? 3.6 : 5.6) * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    let lastNow = performance.now();
+    let startNow = lastNow;
+
+    canvas.addEventListener("pointerdown", () => {
+      startNow = performance.now();
+    });
+
+    function render(now) {
+      const dt = Math.min(0.05, (now - lastNow) * 0.001);
+      lastNow = now;
+      const time = (now - startNow) * 0.001;
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      viewScale = Math.min(viewW / baseW, viewH / baseH);
+      viewOffsetX = (viewW - baseW * viewScale) * 0.5;
+      viewOffsetY = (viewH - baseH * viewScale) * 0.5;
+      ctx.setTransform(viewScale, 0, 0, viewScale, viewOffsetX, viewOffsetY);
+
+      ctx.globalCompositeOperation = "source-over";
+      if (bgCanvas) ctx.drawImage(bgCanvas, 0, 0);
+      drawSkyAndMeteors(time, dt);
+
+      const cx = baseW * 0.5;
+      const baseY = baseH * (isPortrait ? 0.87 : 0.89);
+      const treeH = isPortrait ? 515 : 448;
+      const maxR = isPortrait ? 265 : 255;
+      const pose = getStarPose(time, cx, baseY, treeH, maxR);
+      const sweepFront = pose.hNorm;
+
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+
+      const ringSweep = clamp01(time / 2.6) * 1.15;
+      for (const rp of groundRings) {
+        const a = clamp01((ringSweep - (rp.idx / 4 + rp.arcCoord * 0.2)) / 0.25);
+        if (a <= 0.01) continue;
+        const ang = rp.angle + time * rp.speed;
+        const r = maxR * rp.ringR;
+        const p = project3D(Math.cos(ang) * r, 0, Math.sin(ang) * r, cx, baseY);
+        drawScaledSprite(S_BLUE, p.sx, p.sy, 4.6 * p.scale, a * (0.62 - rp.idx * 0.1));
+      }
+
+      const stride = isPortrait ? 2 : 1;
+      for (let i = 0; i < treeParticles.length; i += stride) {
+        const p = treeParticles[i];
+        const delta = sweepFront - p.pathCoord;
+        if (delta < -0.04) continue;
+        const lit = clamp01((delta + 0.04) / 0.11);
+        const pulse = Math.exp(-Math.pow(delta * 14, 2)) * 0.28;
+        const ang = p.angle + time * p.speed;
+        const r = p.t * maxR * p.radial;
+        const pos = project3D(Math.cos(ang) * r, p.h * treeH, Math.sin(ang) * r, cx, baseY);
+        const tw = 0.72 + 0.28 * Math.sin(time * 3 + p.phase);
+        const sz = (p.isRim ? 5.6 : 4.2) * pos.scale;
+        drawScaledSprite(p.sprite, pos.sx, pos.sy, sz, lit * (0.66 + 0.24 * p.bough + pulse) * tw);
+      }
+
+      const steps = isPortrait ? 200 : 300;
+      for (let i = 0; i < steps; i++) {
+        const t = i / steps;
+        const h = 1 - t;
+        const ang = t * Math.PI * 14 - time * 1.15;
+        const phase = wrapAngle(ang + Math.PI * 0.5) / (Math.PI * 2);
+        const pathCoord = clamp01((h * STAR_TURNS + phase * 0.65) / STAR_TURNS);
+        const delta = sweepFront - pathCoord;
+        if (delta < -0.02) continue;
+        const lit = clamp01((delta + 0.02) / 0.08);
+        const r = t * maxR * 1.02 + 2;
+        const pos = project3D(Math.cos(ang) * r, h * treeH, Math.sin(ang) * r, cx, baseY);
+        drawScaledSprite(S_CYAN, pos.sx, pos.sy, 7.6 * pos.scale, lit * 0.68);
+      }
+
+      for (const o of ornaments) {
+        const delta = sweepFront - o.pathCoord;
+        if (delta < -0.03) continue;
+        const lit = clamp01((delta + 0.03) / 0.1);
+        const ang = o.angle + time * 0.25;
+        const r = o.t * maxR * 0.92;
+        const pos = project3D(Math.cos(ang) * r, o.h * treeH, Math.sin(ang) * r, cx, baseY);
+        const breath = 0.78 + 0.22 * Math.sin(time * 2.5 + o.phase);
+        drawScaledSprite(o.sprite, pos.sx, pos.sy, 12.5 * pos.scale, lit * breath);
+      }
+
+      for (const cloud of sideClouds) {
+        const a = clamp01((time - cloud.delay) / 0.9);
+        if (a <= 0.01) continue;
+        for (const pt of cloud.pts) {
+          const pos = project3D(pt.x, pt.y, pt.z, cx, baseY);
+          drawScaledSprite(pt.sprite, pos.sx, pos.sy, pt.size * pos.scale, a * 0.9);
+        }
+      }
+
+      ctx.restore();
+
+      drawSnow(time, dt);
+      drawHexStar(pose, time);
+      drawTopHeartAndParticleGreeting(pose, time);
+
+      requestAnimationFrame(render);
+    }
+
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
